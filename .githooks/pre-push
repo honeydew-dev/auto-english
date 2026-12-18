@@ -1,0 +1,63 @@
+#!/usr/bin/env sh
+# Pre-push security guardrail for auto-english
+# Secondary defense in case pre-commit was bypassed (--no-verify)
+
+set -eu
+
+resolve_gitleaks() {
+  if command -v gitleaks >/dev/null 2>&1; then
+    command -v gitleaks
+    return 0
+  fi
+
+  if [ -n "${LOCALAPPDATA:-}" ]; then
+    local_unix="$LOCALAPPDATA"
+    if command -v cygpath >/dev/null 2>&1; then
+      local_unix="$(cygpath -u "$LOCALAPPDATA")"
+    fi
+    if [ -x "$local_unix/Microsoft/WinGet/Links/gitleaks.exe" ]; then
+      printf '%s\n' "$local_unix/Microsoft/WinGet/Links/gitleaks.exe"
+      return 0
+    fi
+    for candidate in "$local_unix"/Microsoft/WinGet/Packages/Gitleaks.Gitleaks*/gitleaks.exe; do
+      if [ -x "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+
+  return 1
+}
+
+GITLEAKS_BIN="$(resolve_gitleaks || true)"
+if [ -z "$GITLEAKS_BIN" ]; then
+  printf '\n[BLOCKED] gitleaks is not installed (Fail-Closed security policy).\n' >&2
+  printf 'Install gitleaks first: winget install --exact --id Gitleaks.Gitleaks\n\n' >&2
+  exit 1
+fi
+
+zero_sha="0000000000000000000000000000000000000000"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${local_sha:-}" ] && continue
+  # Skip branch deletion pushes
+  if [ "$local_sha" = "$zero_sha" ]; then
+    continue
+  fi
+
+  if [ "$remote_sha" = "$zero_sha" ]; then
+    # New remote branch: scan commits not already on any remote ref
+    range="$local_sha --not --remotes"
+  else
+    range="${remote_sha}..${local_sha}"
+  fi
+
+  if ! "$GITLEAKS_BIN" git --log-opts="$range" --redact --verbose --no-banner; then
+    printf '\n[BLOCKED] Potential secret/API key detected in commits queued for push (%s).\n' "$range" >&2
+    printf 'Rewrite history to remove the secret before pushing.\n\n' >&2
+    exit 1
+  fi
+done
+
+exit 0

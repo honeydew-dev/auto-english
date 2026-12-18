@@ -1,0 +1,29 @@
+title = "auto-english gitleaks configuration"
+
+[extend]
+# Use all built-in gitleaks rules (OpenAI, Google/Gemini, AWS, GitHub, Private Keys, etc.)
+useDefault = true
+
+[[rules]]
+id = "database-connection-string-with-credentials"
+description = "Database connection string containing embedded password"
+regex = '''(?i)(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis(?:s)?|amqp(?:s)?):\/\/[^:\s\/'"]+:([^@\s\/'"]{4,})@[^\s\/'"]+'''
+secretGroup = 1
+keywords = [
+  "postgres://",
+  "postgresql://",
+  "mysql://",
+  "mariadb://",
+  "mongodb://",
+  "mongodb+srv://",
+  "redis://",
+  "rediss://",
+  "amqp://",
+  "amqps://",
+]
+
+[allowlist]
+description = "Allow safe documentation placeholders only"
+regexes = [
+  '''(?i)(your[_-]?api[_-]?key|example[_-]?key|placeholder|changeme|<[^>]+>)''',
+]

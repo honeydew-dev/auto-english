@@ -1,0 +1,108 @@
+#!/usr/bin/env sh
+# Pre-commit security guardrail for auto-english
+# 1. Blocks sensitive files even if staged via `git add -f`
+# 2. Scans staged changes with gitleaks (Fail-Closed)
+
+set -eu
+
+# ------------------------------------------------------------------
+# 1. Block sensitive filenames from being committed
+# ------------------------------------------------------------------
+blocked_files=""
+staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
+
+if [ -n "$staged_files" ]; then
+  while IFS= read -r file; do
+    [ -z "$file" ] && continue
+    base="$(basename "$file")"
+    lower="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
+    lower_path="$(printf '%s' "$file" | tr '[:upper:]' '[:lower:]')"
+
+    # Allow safe env templates
+    case "$lower" in
+      .env.example|.env.sample|.env.template)
+        continue
+        ;;
+    esac
+
+    blocked=0
+    case "$lower" in
+      .env|.env.*) blocked=1 ;;
+      *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.ppk) blocked=1 ;;
+      id_rsa|id_rsa.*|id_ed25519|id_ed25519.*|id_ecdsa|id_ecdsa.*) blocked=1 ;;
+      credentials.json|secrets.json|secrets.yaml|secrets.yml|secrets.toml) blocked=1 ;;
+      client_secret*.json|*service-account*.json|*service_account*.json|serviceaccountkey*.json) blocked=1 ;;
+      google-services.json|googleservice-info.plist) blocked=1 ;;
+      .npmrc|.pypirc|.netrc|.htpasswd) blocked=1 ;;
+      *.sqlite|*.sqlite3|*.db|*.dump) blocked=1 ;;
+    esac
+
+    case "$lower_path" in
+      secrets/*|*/secrets/*|.secrets/*|*/.secrets/*|.aws/*|.gcp/*)
+        blocked=1
+        ;;
+    esac
+
+    if [ "$blocked" -eq 1 ]; then
+      blocked_files="${blocked_files}  - ${file}
+"
+    fi
+  done <<EOF
+$staged_files
+EOF
+fi
+
+if [ -n "$blocked_files" ]; then
+  printf '\n[BLOCKED] Sensitive file(s) staged for commit:\n%s\n' "$blocked_files" >&2
+  printf 'Remove them from staging with: git reset HEAD <file>\n\n' >&2
+  exit 1
+fi
+
+# ------------------------------------------------------------------
+# 2. Locate gitleaks binary (PATH + Windows WinGet fallback)
+# ------------------------------------------------------------------
+resolve_gitleaks() {
+  if command -v gitleaks >/dev/null 2>&1; then
+    command -v gitleaks
+    return 0
+  fi
+
+  if [ -n "${LOCALAPPDATA:-}" ]; then
+    local_unix="$LOCALAPPDATA"
+    if command -v cygpath >/dev/null 2>&1; then
+      local_unix="$(cygpath -u "$LOCALAPPDATA")"
+    fi
+    if [ -x "$local_unix/Microsoft/WinGet/Links/gitleaks.exe" ]; then
+      printf '%s\n' "$local_unix/Microsoft/WinGet/Links/gitleaks.exe"
+      return 0
+    fi
+    for candidate in "$local_unix"/Microsoft/WinGet/Packages/Gitleaks.Gitleaks*/gitleaks.exe; do
+      if [ -x "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+
+  return 1
+}
+
+GITLEAKS_BIN="$(resolve_gitleaks || true)"
+if [ -z "$GITLEAKS_BIN" ]; then
+  printf '\n[BLOCKED] gitleaks is not installed (Fail-Closed security policy).\n' >&2
+  printf 'Install gitleaks first:\n' >&2
+  printf '  Windows: winget install --exact --id Gitleaks.Gitleaks\n' >&2
+  printf '  macOS:   brew install gitleaks\n\n' >&2
+  exit 1
+fi
+
+# ------------------------------------------------------------------
+# 3. Scan staged changes for secrets (with full redaction in output)
+# ------------------------------------------------------------------
+if ! "$GITLEAKS_BIN" git --pre-commit --staged --redact --verbose --no-banner; then
+  printf '\n[BLOCKED] Potential secret/API key detected in staged changes.\n' >&2
+  printf 'Remove the secret and use environment variables (.env) instead.\n\n' >&2
+  exit 1
+fi
+
+exit 0
